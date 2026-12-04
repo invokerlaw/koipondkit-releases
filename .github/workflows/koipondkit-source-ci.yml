@@ -1,0 +1,325 @@
+name: KoiPondKit Source CI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "source-target.json"
+      - ".github/workflows/koipondkit-source-ci.yml"
+      - "scripts/**"
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact lowercase 40-hex commit SHA in CodeEagle/KoiPondKit
+        required: true
+        type: string
+      source_branch:
+        description: Optional canonical branch name in CodeEagle/KoiPondKit
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: koipondkit-source-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  koipondkit-tests-and-multiplatform-build:
+    name: KoiPondKit 3D Optics Tests & 4-Platform Build (macOS 15)
+    runs-on: macos-15
+    env:
+      HAS_SSH_KEY: ${{ secrets.KOIPONDKIT_SOURCE_KEY != '' }}
+      HAS_TOKEN: ${{ secrets.KOIPONDKIT_SOURCE_TOKEN != '' }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout CI runner repository
+        uses: actions/checkout@v4
+        with:
+          path: ci-repo
+
+      - name: Select latest stable Xcode 16+ & verify platform SDKs
+        run: |
+          LATEST_XCODE="$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$LATEST_XCODE" && -d "$LATEST_XCODE" ]]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          swift --version
+          xcodebuild -version
+          if ! xcrun --sdk appletvsimulator --show-sdk-path >/dev/null 2>&1; then
+            echo "Downloading tvOS platform SDK..."
+            xcodebuild -downloadPlatform tvOS
+          fi
+          if ! xcrun --sdk xrsimulator --show-sdk-path >/dev/null 2>&1; then
+            echo "Downloading visionOS platform SDK..."
+            xcodebuild -downloadPlatform visionOS
+          fi
+          xcodebuild -showsdks
+
+      - name: Resolve target SHA and validate credentials
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SHA: ${{ inputs.source_sha }}
+          INPUT_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            target_sha="$INPUT_SHA"
+            target_branch="${INPUT_BRANCH:-main}"
+          else
+            target_sha="$(python3 -c 'import json; d=json.load(open("ci-repo/source-target.json")); print(d.get("source_sha",""))')"
+            target_branch="$(python3 -c 'import json; d=json.load(open("ci-repo/source-target.json")); print(d.get("branch","main"))')"
+          fi
+          if [[ ! "$target_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Expected a lowercase 40-character hexadecimal source_sha"
+            exit 1
+          fi
+          if [[ "$HAS_SSH_KEY" != "true" && "$HAS_TOKEN" != "true" ]]; then
+            echo "::error::Missing repository secret KOIPONDKIT_SOURCE_KEY or KOIPONDKIT_SOURCE_TOKEN"
+            exit 1
+          fi
+          echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
+          echo "target_branch=$target_branch" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout CodeEagle/KoiPondKit via SSH Deploy Key
+        if: env.HAS_SSH_KEY == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: CodeEagle/KoiPondKit
+          ref: ${{ steps.resolve.outputs.target_sha }}
+          path: koipondkit-source
+          ssh-key: ${{ secrets.KOIPONDKIT_SOURCE_KEY }}
+          persist-credentials: false
+          show-progress: false
+          fetch-depth: 0
+
+      - name: Checkout CodeEagle/KoiPondKit via Read-Only Token
+        if: env.HAS_SSH_KEY != 'true' && env.HAS_TOKEN == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: CodeEagle/KoiPondKit
+          ref: ${{ steps.resolve.outputs.target_sha }}
+          path: koipondkit-source
+          token: ${{ secrets.KOIPONDKIT_SOURCE_TOKEN }}
+          persist-credentials: false
+          show-progress: false
+          fetch-depth: 0
+
+      - name: Run KoiPondKitTests & 4-Platform Release Build Gates
+        id: verify_all
+        working-directory: koipondkit-source
+        env:
+          SOURCE_SHA: ${{ steps.resolve.outputs.target_sha }}
+          SOURCE_BRANCH: ${{ steps.resolve.outputs.target_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse --verify HEAD)" != "$SOURCE_SHA" ]]; then
+            echo "::error::Detached HEAD does not match requested source_sha"
+            exit 1
+          fi
+          branch_ref="${SOURCE_BRANCH:-main}"
+          git merge-base --is-ancestor "$SOURCE_SHA" "refs/remotes/origin/$branch_ref"
+
+          record_failure() {
+            local failed_stage="$1"
+            local log_file="$2"
+            FAILED_STAGE="$failed_stage" LOG_FILE="$log_file" python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path(os.environ["LOG_FILE"])
+          diag = p.read_text(errors="replace")[-3500:] if p.exists() else ""
+          report = {
+              "status": "failed",
+              "stage": os.environ["FAILED_STAGE"],
+              "source_sha": os.environ["SOURCE_SHA"],
+              "run_url": os.environ["RUN_URL"],
+              "diagnostics": diag,
+          }
+          with open(os.environ["RUNNER_TEMP"] + "/ci-report.json", "w") as f:
+              json.dump(report, f, indent=2)
+          PY
+            if [[ -f "$log_file" ]]; then
+              grep -E "error:|fatal error:|✘" "$log_file" || true
+              tail -n 80 "$log_file"
+            fi
+            exit 1
+          }
+
+          echo "=== [1/6] Auditing Package.swift & Target Layout ==="
+          if [[ ! -f "Package.swift" ]]; then
+            echo "Missing Package.swift in KoiPondKit checkout" > "$RUNNER_TEMP/audit.log"
+            record_failure "manifest_integrity" "$RUNNER_TEMP/audit.log"
+          fi
+
+          echo "=== [2/6] Running KoiPondKitTests (5 Saltline/Tidewright 3D GPU & Optical Gates) ==="
+          if ! swift test > "$RUNNER_TEMP/koipondkit-tests.log" 2>&1; then
+            record_failure "koipondkit_unit_tests" "$RUNNER_TEMP/koipondkit-tests.log"
+          fi
+          cat "$RUNNER_TEMP/koipondkit-tests.log"
+
+          echo "=== [3/6] Building macOS 14+ arm64 Release Package ==="
+          if ! swift build -c release > "$RUNNER_TEMP/build-macos.log" 2>&1; then
+            record_failure "swift_build_macos_release" "$RUNNER_TEMP/build-macos.log"
+          fi
+          tail -n 20 "$RUNNER_TEMP/build-macos.log"
+
+          echo "=== [4/6] Building iOS / iPadOS 17+ Simulator Release ==="
+          if ! xcodebuild \
+            -scheme KoiPondKit-Package \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData-iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > "$RUNNER_TEMP/build-ios.log" 2>&1; then
+            record_failure "xcodebuild_ios_simulator_release" "$RUNNER_TEMP/build-ios.log"
+          fi
+          tail -n 15 "$RUNNER_TEMP/build-ios.log"
+
+          echo "=== [5/6] Building tvOS 17+ Simulator Release ==="
+          if ! xcodebuild \
+            -scheme KoiPondKit-Package \
+            -configuration Release \
+            -sdk appletvsimulator \
+            -destination "generic/platform=tvOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData-tvOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > "$RUNNER_TEMP/build-tvos.log" 2>&1; then
+            record_failure "xcodebuild_tvos_simulator_release" "$RUNNER_TEMP/build-tvos.log"
+          fi
+          tail -n 15 "$RUNNER_TEMP/build-tvos.log"
+
+          echo "=== [6/6] Building visionOS 2.0+ Simulator Release ==="
+          if ! xcodebuild \
+            -scheme KoiPondKit-Package \
+            -configuration Release \
+            -sdk xrsimulator \
+            -destination "generic/platform=visionOS Simulator" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData-visionOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build > "$RUNNER_TEMP/build-visionos.log" 2>&1; then
+            record_failure "xcodebuild_visionos_simulator_release" "$RUNNER_TEMP/build-visionos.log"
+          fi
+          tail -n 15 "$RUNNER_TEMP/build-visionos.log"
+
+          rm -rf -- "$RUNNER_TEMP/DerivedData-iOS" "$RUNNER_TEMP/DerivedData-tvOS" "$RUNNER_TEMP/DerivedData-visionOS"
+
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          python3 - <<'PY'
+          import json, os
+          short_sha = os.environ["SOURCE_SHA"][:7]
+          tag = f"v1.1.{os.environ.get('GITHUB_RUN_NUMBER','1')}-{short_sha}"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          server = os.environ["GITHUB_SERVER_URL"]
+          summary = {
+              "package": "KoiPondKit",
+              "swift_tools_version": "6.0",
+              "status": "passed",
+              "stage": "all_gates_green",
+              "source_sha": os.environ["SOURCE_SHA"],
+              "run_url": os.environ["RUN_URL"],
+              "release_tag": tag,
+              "release_url": f"{server}/{repo}/releases/tag/{tag}",
+              "products": ["KoiPondCore", "KoiBiomeLotus", "KoiBiomeStream"],
+              "optimizations_verified": [
+                  "opt1_resident_hardscape_vbo_and_8joint_gpu_skinning",
+                  "opt2_256x256_procedural_micro_normal_atlas_and_wet_porcelain_collar",
+                  "opt3_128x128_5mip_octahedral_courtyard_pmrem",
+                  "opt4_64x64_damped_2d_water_wave_heightfield_pde",
+                  "opt5_half_res_dual_pass_kawase_selective_bloom"
+              ],
+              "platforms_verified": [
+                  "macOS_14_arm64_release",
+                  "iOS_17_simulator_release",
+                  "tvOS_17_simulator_release",
+                  "visionOS_2_simulator_release"
+              ]
+          }
+          with open(os.environ["RUNNER_TEMP"] + "/ci-report.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          with open(os.environ["RUNNER_TEMP"] + f"/release-assets/KoiPondKit-Verification-{short_sha}.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          PY
+
+      - name: Wipe private checkout BEFORE publishing release or status
+        if: always()
+        working-directory: ${{ github.workspace }}
+        run: |
+          rm -rf -- koipondkit-source
+          if [[ "${{ steps.verify_all.outcome }}" != "success" && -f "$RUNNER_TEMP/ci-report.json" ]]; then
+            cd ci-repo
+            git checkout --orphan ci-status-tmp
+            git rm -rf . >/dev/null 2>&1 || true
+            cp "$RUNNER_TEMP/ci-report.json" latest.json
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add latest.json
+            git commit -m "ci: build/test failure diagnostics for ${{ github.run_id }}" >/dev/null 2>&1 || true
+            git push origin HEAD:refs/heads/ci-status --force >/dev/null 2>&1 || true
+          fi
+
+      - name: Publish GitHub Verification Release & ci-status report
+        if: success()
+        env:
+          SOURCE_SHA: ${{ steps.resolve.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          RELEASE_TAG="v1.1.${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          RELEASE_TITLE="KoiPondKit ${RELEASE_TAG} — 真3D宋瓷荷池 · 五项GPU与水体光学同源优化四端全绿版"
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## 🐟 KoiPondKit ${RELEASE_TAG}
+
+          - **锁定源码提交**：\`${SOURCE_SHA}\`
+          - **已通过 6 道云端门禁（Swift 6.0 / macOS 15）**：
+            1. \`Package.swift\` 清单与提交祖先链完整性校验
+            2. \`KoiPondKitTests\` 全套 8 项真 3D 荷池网格与五项 Saltline / Tidewright 光学与蒙皮门禁：
+               - 常驻硬景 GPU 缓冲 + 8 关节矩阵蒙皮（CPU/GPU 顶点误差 \`< 0.05pt\`）
+               - \`256×256\` 高度差分微法线图集 + 水面线 \`roughness = 0.06\` 湿润宋瓷釉沿
+               - \`128×128\` 5 级 Mipmap 八面体庭院天光 / 夜池灯笼 PMREM
+               - \`64×64\` 阻尼二维水面波动方程与焦散汇聚
+               - 半分辨率双 Pass Kawase 选择性高光辉光（\`.appex\` 扩展严格豁免）
+            3. \`macOS 14.0+\` arm64 Release 编译通过
+            4. \`iOS / iPadOS 17.0+\` Simulator Release 编译通过
+            5. \`tvOS 17.0+\` Simulator Release 编译通过
+            6. \`visionOS 2.0+\` Simulator Release 编译通过
+          EOF
+
+          cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+          if gh release view "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release delete "$RELEASE_TAG" --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag || true
+          fi
+          gh release create "$RELEASE_TAG" \
+            "$RUNNER_TEMP"/release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "$RELEASE_TITLE" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            --latest
+
+          cd ci-repo
+          git checkout --orphan ci-status-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp "$RUNNER_TEMP/ci-report.json" latest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json
+          git commit -m "ci: verification report for ${{ github.run_id }}" >/dev/null 2>&1 || true
+          git push origin HEAD:refs/heads/ci-status --force >/dev/null 2>&1 || true
