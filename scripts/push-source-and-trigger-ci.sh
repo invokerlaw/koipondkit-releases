@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# 一键推送私有源码仓 CodeEagle/KoiPondKit 并同步更新公开 CI 仓 CodeEagle/koipondkit-releases（本地零编译）
+# 一键推送私有源码仓 invokerlaw/KoiPondKit 并同步更新公开 CI 仓 invokerlaw/koipondkit-releases（本地零编译）
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 SOURCE_DIR="/Users/lincoln/Develop/GitHub/AppStore/KoiPondKit"
 CI_DIR="/Users/lincoln/Develop/GitHub/AppStore/koipondkit-releases"
-PUBLIC_CI_REPO="CodeEagle/koipondkit-releases"
+PUBLIC_CI_REPO="invokerlaw/koipondkit-releases"
 NOTE="${1:-KoiPondKit cloud CI verification across macOS, iOS, tvOS, and visionOS}"
 
-echo "==> [1/3] Pushing Private Source Repo (CodeEagle/KoiPondKit)..."
+echo "==> [1/3] Pushing Private Source Repo (invokerlaw/KoiPondKit)..."
 git -C "$SOURCE_DIR" push origin main
 SHA="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 NOW_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
@@ -16,7 +16,7 @@ NOW_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 echo "==> [2/3] Updating source-target.json -> ${SHA:0:7} & Pushing Public CI Repo (${PUBLIC_CI_REPO})..."
 cat > "${CI_DIR}/source-target.json" <<EOF
 {
-  "repository": "CodeEagle/KoiPondKit",
+  "repository": "invokerlaw/KoiPondKit",
   "branch": "main",
   "source_sha": "${SHA}",
   "note": "${NOTE}",

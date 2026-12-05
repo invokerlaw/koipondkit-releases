@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# 首次一键在 GitHub 创建私有源码仓 CodeEagle/KoiPondKit 与公开 CI 仓 CodeEagle/koipondkit-releases，
+# 首次一键在 GitHub 创建私有源码仓 invokerlaw/KoiPondKit 与公开 CI 仓 invokerlaw/koipondkit-releases，
 # 自动绑定只读 Deploy Key (KOIPONDKIT_SOURCE_KEY) 并推送触发首个 GitHub Actions 云端构建（本地零编译）
 set -euo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-PRIVATE_REPO="CodeEagle/KoiPondKit"
-PUBLIC_CI_REPO="CodeEagle/koipondkit-releases"
+PRIVATE_REPO="invokerlaw/KoiPondKit"
+PUBLIC_CI_REPO="invokerlaw/koipondkit-releases"
 SOURCE_DIR="/Users/lincoln/Develop/GitHub/AppStore/KoiPondKit"
 CI_DIR="/Users/lincoln/Develop/GitHub/AppStore/koipondkit-releases"
 
 echo "==> [1/4] Checking / Creating GitHub Repositories..."
-gh auth switch -h github.com -u CodeEagle >/dev/null 2>&1 || true
+gh auth switch -h github.com -u invokerlaw >/dev/null 2>&1 || true
 if ! gh repo view "$PRIVATE_REPO" >/dev/null 2>&1; then
   gh repo create "$PRIVATE_REPO" --private --description "KoiPondKit — Shared 3D Song-Porcelain Koi Pond & Water Optics Engine for TypewriterKeyboard & PondHeist (Private Source)"
 fi

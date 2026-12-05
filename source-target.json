@@ -1,7 +1,7 @@
 {
-  "repository": "CodeEagle/KoiPondKit",
+  "repository": "invokerlaw/KoiPondKit",
   "branch": "main",
-  "source_sha": "78f1ff05f9d52c71810d35c8f0d430296cf7307c",
-  "note": "KoiPondKit v1.1: 5 Saltline/Tidewright 3D GPU & optical optimizations (resident hardscape VBOs + 8-joint GPU skinning, 256x256 micro-normal atlas, 128x128 5-mip PMREM, 64x64 2D wave PDE, half-res Kawase selective bloom)",
-  "updated_at": "2026-12-04T12:00:00Z"
+  "source_sha": "665a7ec403f511ed13df628364dafb1fdfcb06a4",
+  "note": "KoiPondKit v1.2: Full 15-module KoiPondCore (120 species, fish navigation & water sim) + 5 Saltline/Tidewright 3D GPU & optical optimizations",
+  "updated_at": "2026-12-05T23:40:00Z"
 }
