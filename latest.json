@@ -1,0 +1,28 @@
+{
+  "package": "KoiPondKit",
+  "swift_tools_version": "6.0",
+  "status": "passed",
+  "stage": "all_gates_green",
+  "source_sha": "665a7ec403f511ed13df628364dafb1fdfcb06a4",
+  "run_url": "https://github.com/invokerlaw/koipondkit-releases/actions/runs/47584101657",
+  "release_tag": "v1.1.2-665a7ec",
+  "release_url": "https://github.com/invokerlaw/koipondkit-releases/releases/tag/v1.1.2-665a7ec",
+  "products": [
+    "KoiPondCore",
+    "KoiBiomeLotus",
+    "KoiBiomeStream"
+  ],
+  "optimizations_verified": [
+    "opt1_resident_hardscape_vbo_and_8joint_gpu_skinning",
+    "opt2_256x256_procedural_micro_normal_atlas_and_wet_porcelain_collar",
+    "opt3_128x128_5mip_octahedral_courtyard_pmrem",
+    "opt4_64x64_damped_2d_water_wave_heightfield_pde",
+    "opt5_half_res_dual_pass_kawase_selective_bloom"
+  ],
+  "platforms_verified": [
+    "macOS_14_arm64_release",
+    "iOS_17_simulator_release",
+    "tvOS_17_simulator_release",
+    "visionOS_2_simulator_release"
+  ]
+}
